@@ -7,8 +7,10 @@ use Firebase\JWT\JWT;
 use Firebase\JWT\Key;
 use Config\JWT as JWTConfig;
 
-class Auth extends ResourceController
+class Auth extends BaseApiController
 {
+    /** @var \CodeIgniter\HTTP\IncomingRequest */
+    protected $request;
     // Register new user
     public function register()
     {
@@ -34,6 +36,7 @@ class Auth extends ResourceController
             'name'     => $data['name'],
             'email'    => $data['email'],
             'password' => password_hash($data['password'], PASSWORD_DEFAULT),
+            'role'     => 'user',
         ];
 
         try {
@@ -174,46 +177,18 @@ class Auth extends ResourceController
 
     // Helpers
 
-    private function getRequestData(): array
-    {
-        // Try JSON first, but do not throw on parse errors
-        try {
-            $json = $this->request->getJSON(true);
-        } catch (\Throwable $e) {
-            log_message('error', 'JSON parse error: ' . $e->getMessage());
-            $json = null;
-        }
-        if (is_array($json) && !empty($json)) {
-            return $json;
-        }
-
-        // Fallbacks for form-data / x-www-form-urlencoded
-        $post = $this->request->getPost();
-        if (is_array($post) && !empty($post)) {
-            return $post;
-        }
-
-        // Last resort: raw input (may contain query-like key=value pairs)
-        $raw = $this->request->getRawInput();
-        return is_array($raw) ? $raw : [];
-    }
-
-    private function getJWTConfig(): JWTConfig
-    {
-        return new JWTConfig();
-    }
-
     private function getJWTTTL(): int
     {
         $config = $this->getJWTConfig();
-        // If your Config\JWT defines $ttl, use it; fallback 3600
-        return property_exists($config, 'ttl') && is_int($config->ttl) ? $config->ttl : 3600;
+        // Use Config\JWT expiry if present; fallback to 3600 seconds
+        return (property_exists($config, 'expiry') && is_int($config->expiry)) ? $config->expiry : 3600;
     }
 
     private function generateJWT(array $user): string
     {
-        $config = $this->getJWTConfig();
-        $key = $config->key;
+    $config = $this->getJWTConfig();
+    $key = $config->key;
+    $algo = property_exists($config, 'algo') ? $config->algo : 'HS256';
         $ttl = $this->getJWTTTL();
         $now = time();
 
@@ -228,19 +203,7 @@ class Auth extends ResourceController
             'email' => $user['email'],
         ];
 
-        return JWT::encode($payload, $key, 'HS256');
-    }
-
-    private function getBearerToken(): ?string
-    {
-        $header = $this->request->getHeaderLine('Authorization');
-        if (!$header) {
-            return null;
-        }
-        if (preg_match('/Bearer\s+(\S+)/i', $header, $m)) {
-            return $m[1];
-        }
-        return null;
+        return JWT::encode($payload, $key, $algo);
     }
 
     private function decodeBearerToken()
@@ -252,7 +215,8 @@ class Auth extends ResourceController
 
         try {
             $config = $this->getJWTConfig();
-            return JWT::decode($token, new Key($config->key, 'HS256'));
+            $algo = property_exists($config, 'algo') ? $config->algo : 'HS256';
+            return JWT::decode($token, new Key($config->key, $algo));
         } catch (\Throwable $e) {
             return $this->fail('Invalid token', 401);
         }
